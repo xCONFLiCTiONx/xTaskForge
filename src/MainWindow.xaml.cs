@@ -611,7 +611,7 @@ public partial class MainWindow : Window
         }
 
         // 2. SYSTEM DEFAULT ITEMS (Always present at bottom)
-        int itemPadY = Math.Max(1, (int)Math.Round(2 * dpiScale));
+        int itemPadY = Math.Max(2, (int)Math.Round(3 * dpiScale));
         var openItem = new ToolStripMenuItem("Open xTaskForge", null, (_, _) => Dispatcher.Invoke(ShowMainWindow))
         {
             Font = new System.Drawing.Font(menu.Font, System.Drawing.FontStyle.Bold),
@@ -1026,7 +1026,7 @@ public partial class MainWindow : Window
 
     private void PopulateMenuItems(ToolStripItemCollection targetCollection, IEnumerable<TrayMenuItemDefinition> items, ToolStripRenderer renderer, float dpiScale, int iconSize)
     {
-        int itemPadY = Math.Max(1, (int)Math.Round(2 * dpiScale));
+        int itemPadY = Math.Max(2, (int)Math.Round(3 * dpiScale));
         int menuPadY = Math.Max(2, (int)Math.Round(4 * dpiScale));
 
         foreach (var item in items)
@@ -1504,6 +1504,16 @@ public partial class MainWindow : Window
         private static float GetScale(System.Drawing.Graphics g) =>
             g.DpiX > 0 ? Math.Clamp(g.DpiX / 96f, 1f, 4f) : 1f;
 
+        private static (int iconX, int iconSize, int textX) GetImageMarginMetrics(ToolStrip? strip, float scale)
+        {
+            int iconX = Math.Max(8, (int)Math.Round(10 * scale));
+            int iconSize = strip != null && strip.ImageScalingSize.Width > 0
+                ? strip.ImageScalingSize.Width
+                : Math.Max(16, (int)Math.Round(16 * scale));
+            int gap = Math.Max(6, (int)Math.Round(8 * scale));
+            return (iconX, iconSize, iconX + iconSize + gap);
+        }
+
         private static GraphicsPath CreateRoundedRectPath(System.Drawing.Rectangle rect, int radius)
         {
             var path = new GraphicsPath();
@@ -1610,6 +1620,16 @@ public partial class MainWindow : Window
             e.TextColor = !e.Item.Enabled
                 ? System.Drawing.Color.FromArgb(110, 118, 132)
                 : (e.Item.Selected ? System.Drawing.Color.White : System.Drawing.Color.FromArgb(240, 242, 246));
+
+            if (e.ToolStrip is ToolStripDropDownMenu dropDown && dropDown.ShowImageMargin)
+            {
+                float scale = GetScale(e.Graphics);
+                var (_, _, textX) = GetImageMarginMetrics(dropDown, scale);
+                int rightMargin = Math.Max(8, (int)Math.Round(10 * scale));
+                int maxWidth = Math.Max(0, e.Item.Width - textX - rightMargin);
+                e.TextRectangle = new System.Drawing.Rectangle(textX, e.TextRectangle.Y, Math.Max(e.TextRectangle.Width, maxWidth), e.TextRectangle.Height);
+            }
+
             base.OnRenderItemText(e);
         }
 
@@ -1630,11 +1650,13 @@ public partial class MainWindow : Window
 
             var g = e.Graphics;
             float scale = GetScale(g);
+            var (iconX, iconSize, _) = GetImageMarginMetrics(e.ToolStrip, scale);
+            int slotY = Math.Max(0, (e.Item.Height - iconSize) / 2);
 
             if (menuItem.Image == null)
             {
                 int boxSize = Math.Clamp((int)Math.Round(14 * scale), 13, e.Item.Height - 4);
-                int x = e.ImageRectangle.X + Math.Max(0, (e.ImageRectangle.Width - boxSize) / 2);
+                int x = iconX + Math.Max(0, (iconSize - boxSize) / 2);
                 int y = (e.Item.Height - boxSize) / 2;
                 DrawCheckBox(g, new System.Drawing.Rectangle(x, y, boxSize, boxSize), scale);
             }
@@ -1645,10 +1667,10 @@ public partial class MainWindow : Window
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 int pad = Math.Max(1, (int)Math.Round(2 * scale));
                 var frameRect = new System.Drawing.Rectangle(
-                    Math.Max(2, e.ImageRectangle.X - pad),
-                    Math.Max(2, e.ImageRectangle.Y - pad),
-                    Math.Min(e.ImageRectangle.Width + pad * 2, e.Item.Width - 4),
-                    Math.Min(e.ImageRectangle.Height + pad * 2, e.Item.Height - 4));
+                    Math.Max(2, iconX - pad),
+                    Math.Max(2, slotY - pad),
+                    Math.Min(iconSize + pad * 2, e.Item.Width - 4),
+                    Math.Min(iconSize + pad * 2, e.Item.Height - 4));
                 using var path = CreateRoundedRectPath(frameRect, Math.Max(3, (int)Math.Round(4 * scale)));
                 using var tintBrush = new SolidBrush(System.Drawing.Color.FromArgb(29, 51, 88));
                 using var borderPen = new System.Drawing.Pen(System.Drawing.Color.FromArgb(75, 130, 216));
@@ -1662,7 +1684,7 @@ public partial class MainWindow : Window
                 {
                     int boxSize = Math.Clamp((int)Math.Round(14 * scale), 13, e.Item.Height - 6);
                     int rightMargin = Math.Max(6, (int)Math.Round(10 * scale));
-                    int rx = Math.Max(e.ImageRectangle.Right + 4, e.Item.Width - rightMargin - boxSize);
+                    int rx = Math.Max(iconX + iconSize + 4, e.Item.Width - rightMargin - boxSize);
                     int ry = (e.Item.Height - boxSize) / 2;
                     DrawCheckBox(g, new System.Drawing.Rectangle(rx, ry, boxSize, boxSize), scale);
                 }
@@ -1674,6 +1696,9 @@ public partial class MainWindow : Window
             if (e.Image == null) return;
 
             var g = e.Graphics;
+            float scale = GetScale(g);
+            var (iconX, iconSize, _) = GetImageMarginMetrics(e.ToolStrip, scale);
+
             var oldInterp = g.InterpolationMode;
             var oldSmooth = g.SmoothingMode;
             var oldPixel = g.PixelOffsetMode;
@@ -1682,10 +1707,11 @@ public partial class MainWindow : Window
             g.SmoothingMode = SmoothingMode.HighQuality;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
 
-            int drawW = Math.Min(e.Image.Width, e.ImageRectangle.Width);
-            int drawH = Math.Min(e.Image.Height, e.ImageRectangle.Height);
-            int x = e.ImageRectangle.X + (e.ImageRectangle.Width - drawW) / 2;
-            int y = e.ImageRectangle.Y + (e.ImageRectangle.Height - drawH) / 2;
+            int maxDim = Math.Min(iconSize, Math.Max(16, e.Item.Height - Math.Max(4, (int)Math.Round(4 * scale))));
+            int drawW = Math.Min(e.Image.Width, maxDim);
+            int drawH = Math.Min(e.Image.Height, maxDim);
+            int x = iconX + (iconSize - drawW) / 2;
+            int y = (e.Item.Height - drawH) / 2;
             var destRect = new System.Drawing.Rectangle(x, y, drawW, drawH);
 
             g.DrawImage(e.Image, destRect);
@@ -1696,7 +1722,6 @@ public partial class MainWindow : Window
 
             if (e.Item is ToolStripMenuItem mi && mi.Checked && mi.HasDropDownItems)
             {
-                float scale = GetScale(g);
                 int badgeSize = Math.Clamp((int)Math.Round(9 * scale), 9, drawW / 2 + 4);
                 var badgeRect = new System.Drawing.Rectangle(destRect.Right - badgeSize + 1, destRect.Bottom - badgeSize + 1, badgeSize, badgeSize);
                 DrawCheckBox(g, badgeRect, scale * 0.65f);
