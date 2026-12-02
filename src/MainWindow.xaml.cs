@@ -400,6 +400,7 @@ public partial class MainWindow : Window
         _enforceTimer.Start();
 
         ConfigureTray();
+        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         _audioMonitor.Start();
         StartIpcServer();
         SetupTrayJsonWatcher();
@@ -583,13 +584,21 @@ public partial class MainWindow : Window
 
     private void RebuildTrayContextMenu()
     {
+        float dpiScale = GetTrayMenuDpiScale();
+        int iconSize = GetTrayMenuIconSize(dpiScale);
+        int menuPadY = Math.Max(2, (int)Math.Round(4 * dpiScale));
+        var renderer = new DarkMenuRenderer();
+        bool showImageMargin = MenuNeedsImageMargin(_trayConfig.Items);
+
         var menu = new ContextMenuStrip
         {
-            Renderer = new DarkMenuRenderer(),
+            Renderer = renderer,
             BackColor = System.Drawing.Color.FromArgb(22, 25, 32),
             ForeColor = System.Drawing.Color.FromArgb(240, 242, 246),
-            ShowCheckMargin = true,
-            ShowImageMargin = true
+            ShowCheckMargin = false,
+            ShowImageMargin = showImageMargin,
+            ImageScalingSize = new System.Drawing.Size(iconSize, iconSize),
+            Padding = new System.Windows.Forms.Padding(0, menuPadY, 0, menuPadY)
         };
 
         menu.Opening += (_, _) => RefreshDynamicMenuItems(menu.Items);
@@ -597,21 +606,29 @@ public partial class MainWindow : Window
         // 1. DYNAMIC CUSTOM ITEMS (From scripts or tray_menu.json)
         if (_trayConfig.Items.Count > 0)
         {
-            PopulateMenuItems(menu.Items, _trayConfig.Items);
+            PopulateMenuItems(menu.Items, _trayConfig.Items, renderer, dpiScale, iconSize);
             menu.Items.Add(new ToolStripSeparator());
         }
 
         // 2. SYSTEM DEFAULT ITEMS (Always present at bottom)
+        int itemPadY = Math.Max(1, (int)Math.Round(2 * dpiScale));
         var openItem = new ToolStripMenuItem("Open xTaskForge", null, (_, _) => Dispatcher.Invoke(ShowMainWindow))
         {
-            Font = new System.Drawing.Font(System.Windows.Forms.Control.DefaultFont, System.Drawing.FontStyle.Bold)
+            Font = new System.Drawing.Font(menu.Font, System.Drawing.FontStyle.Bold),
+            Padding = new System.Windows.Forms.Padding(0, itemPadY, 0, itemPadY)
         };
         menu.Items.Add(openItem);
 
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Exit", null, (_, _) => Dispatcher.Invoke(ExitApplication));
+        var exitItem = new ToolStripMenuItem("Exit", null, (_, _) => Dispatcher.Invoke(ExitApplication))
+        {
+            Padding = new System.Windows.Forms.Padding(0, itemPadY, 0, itemPadY)
+        };
+        menu.Items.Add(exitItem);
 
+        var oldMenu = _trayIcon.ContextMenuStrip;
         _trayIcon.ContextMenuStrip = menu;
+        DisposeMenuStrip(oldMenu);
 
         // Update UI list on Tray & API tab
         _customMenuItems.Clear();
@@ -622,6 +639,72 @@ public partial class MainWindow : Window
         DoubleClickActionText.Text = string.IsNullOrWhiteSpace(_trayConfig.DoubleClickCommand) || _trayConfig.DoubleClickCommand.Equals("native:open", StringComparison.OrdinalIgnoreCase)
             ? "Open Window (Default)"
             : (_trayConfig.DoubleClickCommand.StartsWith("native:") ? _trayConfig.DoubleClickCommand : System.IO.Path.GetFileName(_trayConfig.DoubleClickCommand));
+    }
+
+    private static float GetTrayMenuDpiScale()
+    {
+        try
+        {
+            using var g = System.Drawing.Graphics.FromHwnd(IntPtr.Zero);
+            if (g.DpiX > 0) return Math.Clamp(g.DpiX / 96f, 1f, 4f);
+        }
+        catch { }
+        return 1f;
+    }
+
+    private static int GetTrayMenuIconSize(float dpiScale) =>
+        Math.Clamp((int)Math.Round(16f * dpiScale), 16, 64);
+
+    private static bool IsCheckableCommand(string? command)
+    {
+        if (string.IsNullOrWhiteSpace(command)) return false;
+        return command.StartsWith("native:toggle_audio_device", StringComparison.OrdinalIgnoreCase) ||
+               command.Equals("native:pip_clickthrough", StringComparison.OrdinalIgnoreCase) ||
+               command.Equals("native:pip_toggle", StringComparison.OrdinalIgnoreCase) ||
+               command.Equals("pip.clickthrough", StringComparison.OrdinalIgnoreCase) ||
+               command.Equals("pip.toggle", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool MenuNeedsImageMargin(IEnumerable<TrayMenuItemDefinition> items)
+    {
+        foreach (var item in items)
+        {
+            if (item.IsSeparator) continue;
+            if (!string.IsNullOrWhiteSpace(item.Icon) && !item.Icon.Equals("default", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (item.Checked || IsCheckableCommand(item.Command))
+                return true;
+        }
+        return false;
+    }
+
+    private static void DisposeMenuStrip(ContextMenuStrip? oldMenu)
+    {
+        if (oldMenu == null) return;
+        try
+        {
+            DisposeMenuItems(oldMenu.Items, oldMenu.Font);
+            oldMenu.Dispose();
+        }
+        catch { }
+    }
+
+    private static void DisposeMenuItems(ToolStripItemCollection items, System.Drawing.Font? ownerFont)
+    {
+        foreach (ToolStripItem item in items)
+        {
+            if (item is ToolStripMenuItem mi)
+            {
+                if (mi.HasDropDownItems)
+                    DisposeMenuItems(mi.DropDownItems, mi.DropDown?.Font ?? ownerFont);
+                mi.Image?.Dispose();
+                mi.Image = null;
+                if (mi.Font != null && !ReferenceEquals(mi.Font, ownerFont))
+                {
+                    try { mi.Font.Dispose(); } catch { }
+                }
+            }
+        }
     }
 
     public static void SetStateVariable(string key, string value)
@@ -941,8 +1024,11 @@ public partial class MainWindow : Window
         }
     }
 
-    private void PopulateMenuItems(ToolStripItemCollection targetCollection, IEnumerable<TrayMenuItemDefinition> items)
+    private void PopulateMenuItems(ToolStripItemCollection targetCollection, IEnumerable<TrayMenuItemDefinition> items, ToolStripRenderer renderer, float dpiScale, int iconSize)
     {
+        int itemPadY = Math.Max(1, (int)Math.Round(2 * dpiScale));
+        int menuPadY = Math.Max(2, (int)Math.Round(4 * dpiScale));
+
         foreach (var item in items)
         {
             if (item.IsSeparator)
@@ -956,26 +1042,30 @@ public partial class MainWindow : Window
             {
                 Checked = captured.Checked,
                 Tag = captured,
+                ImageScaling = ToolStripItemImageScaling.None,
+                Padding = new System.Windows.Forms.Padding(0, itemPadY, 0, itemPadY),
                 ToolTipText = captured.SilentElevate ? "Runs Elevated Silently (Task Scheduler)" : (captured.RunAsAdmin ? "Runs as Administrator (Elevated)" : "")
             };
             if (!EvaluateCondition(captured.VisibleWhen)) menuItem.Visible = false;
 
             if (!string.IsNullOrWhiteSpace(captured.Icon))
             {
-                menuItem.Image = LoadMenuItemImage(captured.Icon);
+                menuItem.Image = LoadMenuItemImage(captured.Icon, iconSize);
             }
 
             if (captured.HasItems)
             {
                 if (menuItem.DropDown is ToolStripDropDownMenu dropDownMenu)
                 {
-                    dropDownMenu.Renderer = new DarkMenuRenderer();
+                    dropDownMenu.Renderer = renderer;
                     dropDownMenu.BackColor = System.Drawing.Color.FromArgb(22, 25, 32);
                     dropDownMenu.ForeColor = System.Drawing.Color.FromArgb(240, 242, 246);
-                    dropDownMenu.ShowCheckMargin = true;
-                    dropDownMenu.ShowImageMargin = true;
+                    dropDownMenu.ShowCheckMargin = false;
+                    dropDownMenu.ShowImageMargin = MenuNeedsImageMargin(captured.Items!);
+                    dropDownMenu.ImageScalingSize = new System.Drawing.Size(iconSize, iconSize);
+                    dropDownMenu.Padding = new System.Windows.Forms.Padding(0, menuPadY, 0, menuPadY);
                 }
-                PopulateMenuItems(menuItem.DropDownItems, captured.Items!);
+                PopulateMenuItems(menuItem.DropDownItems, captured.Items!, renderer, dpiScale, iconSize);
             }
 
             menuItem.Click += (_, _) =>
@@ -1042,10 +1132,12 @@ public partial class MainWindow : Window
         return null;
     }
 
-    private static System.Drawing.Image? LoadMenuItemImage(string? iconRef)
+    private static System.Drawing.Image? LoadMenuItemImage(string? iconRef, int targetSize = 16)
     {
         if (string.IsNullOrWhiteSpace(iconRef) || iconRef.Equals("default", StringComparison.OrdinalIgnoreCase))
             return null;
+
+        targetSize = Math.Clamp(targetSize, 16, 64);
 
         try
         {
@@ -1053,11 +1145,38 @@ public partial class MainWindow : Window
             string resolvedPath = ResolveFilePath(rawPath);
             if (!string.IsNullOrEmpty(resolvedPath) && File.Exists(resolvedPath))
             {
-                using var icon = ExtractIconFromFile(resolvedPath, iconIndex) ?? new System.Drawing.Icon(resolvedPath);
+                System.Drawing.Icon? icon = null;
+                if (iconIndex == 0 && resolvedPath.EndsWith(".ico", StringComparison.OrdinalIgnoreCase))
+                {
+                    try { icon = new System.Drawing.Icon(resolvedPath, new System.Drawing.Size(targetSize, targetSize)); } catch { }
+                }
+
+                icon ??= ExtractIconFromFile(resolvedPath, iconIndex, targetSize);
+                if (icon == null && resolvedPath.EndsWith(".ico", StringComparison.OrdinalIgnoreCase))
+                {
+                    try { icon = new System.Drawing.Icon(resolvedPath); } catch { }
+                }
+
                 if (icon != null)
                 {
-                    using var bmp = icon.ToBitmap();
-                    return new System.Drawing.Bitmap(bmp, new System.Drawing.Size(16, 16));
+                    using (icon)
+                    using (var bmp = icon.ToBitmap())
+                    {
+                        if (bmp.Width == targetSize && bmp.Height == targetSize)
+                            return new System.Drawing.Bitmap(bmp);
+
+                        var scaled = new System.Drawing.Bitmap(targetSize, targetSize, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                        using (var g = System.Drawing.Graphics.FromImage(scaled))
+                        {
+                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g.SmoothingMode = SmoothingMode.HighQuality;
+                            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                            g.CompositingQuality = CompositingQuality.HighQuality;
+                            g.Clear(System.Drawing.Color.Transparent);
+                            g.DrawImage(bmp, new System.Drawing.Rectangle(0, 0, targetSize, targetSize));
+                        }
+                        return scaled;
+                    }
                 }
             }
         }
@@ -1160,31 +1279,34 @@ public partial class MainWindow : Window
         return expanded;
     }
 
-    private static System.Drawing.Icon? ExtractIconFromFile(string file, int index)
+    private static System.Drawing.Icon? ExtractIconFromFile(string file, int index, int desiredSize = 16)
     {
         try
         {
             string expanded = Environment.ExpandEnvironmentVariables(file);
+            int size = Math.Clamp(desiredSize, 16, 64);
+
+            // Prefer PrivateExtractIconsW first so we get the exact DPI-scaled icon frame
+            IntPtr[] phicon = new IntPtr[1];
+            uint[] piconid = new uint[1];
+            uint n = PrivateExtractIcons(expanded, index, size, size, phicon, piconid, 1, 0);
+            if (n > 0 && phicon[0] != IntPtr.Zero)
+            {
+                var icon = (System.Drawing.Icon)System.Drawing.Icon.FromHandle(phicon[0]).Clone();
+                DestroyIcon(phicon[0]);
+                return icon;
+            }
 
             IntPtr hLarge, hSmall;
             int count = ExtractIconEx(expanded, index, out hLarge, out hSmall, 1);
             if (count > 0)
             {
-                IntPtr chosen = hSmall != IntPtr.Zero ? hSmall : hLarge;
+                IntPtr chosen = size > 20
+                    ? (hLarge != IntPtr.Zero ? hLarge : hSmall)
+                    : (hSmall != IntPtr.Zero ? hSmall : hLarge);
                 var icon = (System.Drawing.Icon)System.Drawing.Icon.FromHandle(chosen).Clone();
                 if (hLarge != IntPtr.Zero) DestroyIcon(hLarge);
                 if (hSmall != IntPtr.Zero && hSmall != hLarge) DestroyIcon(hSmall);
-                return icon;
-            }
-
-            // Fallback to PrivateExtractIconsW
-            IntPtr[] phicon = new IntPtr[1];
-            uint[] piconid = new uint[1];
-            uint n = PrivateExtractIcons(expanded, index, 16, 16, phicon, piconid, 1, 0);
-            if (n > 0 && phicon[0] != IntPtr.Zero)
-            {
-                var icon = (System.Drawing.Icon)System.Drawing.Icon.FromHandle(phicon[0]).Clone();
-                DestroyIcon(phicon[0]);
                 return icon;
             }
         }
@@ -1379,30 +1501,102 @@ public partial class MainWindow : Window
             RoundedEdges = false;
         }
 
+        private static float GetScale(System.Drawing.Graphics g) =>
+            g.DpiX > 0 ? Math.Clamp(g.DpiX / 96f, 1f, 4f) : 1f;
+
+        private static GraphicsPath CreateRoundedRectPath(System.Drawing.Rectangle rect, int radius)
+        {
+            var path = new GraphicsPath();
+            int r = Math.Min(radius, Math.Min(rect.Width, rect.Height) / 2);
+            if (r <= 0)
+            {
+                path.AddRectangle(rect);
+                return path;
+            }
+
+            int d = r * 2;
+            path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+            path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
+            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+            path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        private static void DrawCheckBox(System.Drawing.Graphics g, System.Drawing.Rectangle rect, float scale)
+        {
+            var oldMode = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            int radius = Math.Max(2, (int)Math.Round(3 * scale));
+            using var path = CreateRoundedRectPath(rect, radius);
+            using var bgBrush = new SolidBrush(System.Drawing.Color.FromArgb(49, 90, 165));
+            using var borderPen = new System.Drawing.Pen(System.Drawing.Color.FromArgb(80, 140, 235), Math.Max(1f, scale * 0.75f));
+            using var checkPen = new System.Drawing.Pen(System.Drawing.Color.White, Math.Max(1.6f, 1.8f * scale))
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round,
+                LineJoin = LineJoin.Round
+            };
+
+            g.FillPath(bgBrush, path);
+            g.DrawPath(borderPen, path);
+
+            float x = rect.X;
+            float y = rect.Y;
+            float w = rect.Width;
+            float h = rect.Height;
+            g.DrawLines(checkPen, new[]
+            {
+                new PointF(x + w * 0.22f, y + h * 0.52f),
+                new PointF(x + w * 0.42f, y + h * 0.73f),
+                new PointF(x + w * 0.78f, y + h * 0.28f)
+            });
+
+            g.SmoothingMode = oldMode;
+        }
+
         protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
         {
             using var background = new SolidBrush(System.Drawing.Color.FromArgb(22, 25, 32));
             e.Graphics.FillRectangle(background, e.AffectedBounds);
         }
 
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+        {
+            var rect = new System.Drawing.Rectangle(0, 0, Math.Max(0, e.AffectedBounds.Width - 1), Math.Max(0, e.AffectedBounds.Height - 1));
+            using var borderPen = new System.Drawing.Pen(System.Drawing.Color.FromArgb(48, 54, 66));
+            e.Graphics.DrawRectangle(borderPen, rect);
+        }
+
         protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
         {
+            float scale = GetScale(e.Graphics);
+            int pad = (int)Math.Round(10 * scale);
             int y = e.Item.Height / 2;
             using var pen = new System.Drawing.Pen(System.Drawing.Color.FromArgb(48, 54, 66));
-            e.Graphics.DrawLine(pen, 28, y, e.Item.Width - 6, y);
+            e.Graphics.DrawLine(pen, pad, y, Math.Max(pad, e.Item.Width - pad), y);
         }
 
         protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
         {
             var g = e.Graphics;
-            var rect = new System.Drawing.Rectangle(2, 1, Math.Max(0, e.Item.Width - 4), Math.Max(0, e.Item.Height - 2));
+            float scale = GetScale(g);
+            int mx = Math.Max(2, (int)Math.Round(4 * scale));
+            int my = Math.Max(1, (int)Math.Round(1 * scale));
+            var rect = new System.Drawing.Rectangle(mx, my, Math.Max(0, e.Item.Width - mx * 2), Math.Max(0, e.Item.Height - my * 2));
 
             if (e.Item.Selected && e.Item.Enabled)
             {
+                var oldMode = g.SmoothingMode;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                int radius = Math.Max(3, (int)Math.Round(4 * scale));
+                using var path = CreateRoundedRectPath(new System.Drawing.Rectangle(rect.X, rect.Y, Math.Max(0, rect.Width - 1), Math.Max(0, rect.Height - 1)), radius);
                 using var fillBrush = new SolidBrush(System.Drawing.Color.FromArgb(34, 40, 52));
                 using var borderPen = new System.Drawing.Pen(System.Drawing.Color.FromArgb(58, 68, 88));
-                g.FillRectangle(fillBrush, rect);
-                g.DrawRectangle(borderPen, rect.X, rect.Y, rect.Width - 1, rect.Height - 1);
+                g.FillPath(fillBrush, path);
+                g.DrawPath(borderPen, path);
+                g.SmoothingMode = oldMode;
             }
             else
             {
@@ -1431,41 +1625,81 @@ public partial class MainWindow : Window
 
         protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
         {
-            if (e.Item is ToolStripMenuItem menuItem && menuItem.Checked)
+            if (e.Item is not ToolStripMenuItem menuItem || !menuItem.Checked)
+                return;
+
+            var g = e.Graphics;
+            float scale = GetScale(g);
+
+            if (menuItem.Image == null)
             {
-                var g = e.Graphics;
-                var oldMode = g.SmoothingMode;
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-
-                int boxSize = 13;
+                int boxSize = Math.Clamp((int)Math.Round(14 * scale), 13, e.Item.Height - 4);
                 int x = e.ImageRectangle.X + Math.Max(0, (e.ImageRectangle.Width - boxSize) / 2);
-                int y = e.ImageRectangle.Y + Math.Max(0, (e.ImageRectangle.Height - boxSize) / 2);
-                var rect = new System.Drawing.Rectangle(x, y, boxSize, boxSize);
-
-                using var bgBrush = new SolidBrush(System.Drawing.Color.FromArgb(49, 90, 165));
-                using var borderPen = new System.Drawing.Pen(System.Drawing.Color.FromArgb(80, 140, 235));
-                using var checkPen = new System.Drawing.Pen(System.Drawing.Color.White, 2f);
-
-                g.FillRectangle(bgBrush, rect);
-                g.DrawRectangle(borderPen, rect);
-
-                g.DrawLines(checkPen, new[]
-                {
-                    new System.Drawing.Point(rect.X + 2, rect.Y + 6),
-                    new System.Drawing.Point(rect.X + 5, rect.Y + 9),
-                    new System.Drawing.Point(rect.X + 10, rect.Y + 3)
-                });
-
+                int y = (e.Item.Height - boxSize) / 2;
+                DrawCheckBox(g, new System.Drawing.Rectangle(x, y, boxSize, boxSize), scale);
+            }
+            else
+            {
+                // Highlight the icon slot subtly to show active state
+                var oldMode = g.SmoothingMode;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                int pad = Math.Max(1, (int)Math.Round(2 * scale));
+                var frameRect = new System.Drawing.Rectangle(
+                    Math.Max(2, e.ImageRectangle.X - pad),
+                    Math.Max(2, e.ImageRectangle.Y - pad),
+                    Math.Min(e.ImageRectangle.Width + pad * 2, e.Item.Width - 4),
+                    Math.Min(e.ImageRectangle.Height + pad * 2, e.Item.Height - 4));
+                using var path = CreateRoundedRectPath(frameRect, Math.Max(3, (int)Math.Round(4 * scale)));
+                using var tintBrush = new SolidBrush(System.Drawing.Color.FromArgb(29, 51, 88));
+                using var borderPen = new System.Drawing.Pen(System.Drawing.Color.FromArgb(75, 130, 216));
+                g.FillPath(tintBrush, path);
+                g.DrawPath(borderPen, path);
                 g.SmoothingMode = oldMode;
+
+                // For leaf items with an icon + Checked state (e.g. PiP Click-Through),
+                // draw a crisp DPI-scaled checkbox on the right so icon and text stay perfectly aligned.
+                if (!menuItem.HasDropDownItems)
+                {
+                    int boxSize = Math.Clamp((int)Math.Round(14 * scale), 13, e.Item.Height - 6);
+                    int rightMargin = Math.Max(6, (int)Math.Round(10 * scale));
+                    int rx = Math.Max(e.ImageRectangle.Right + 4, e.Item.Width - rightMargin - boxSize);
+                    int ry = (e.Item.Height - boxSize) / 2;
+                    DrawCheckBox(g, new System.Drawing.Rectangle(rx, ry, boxSize, boxSize), scale);
+                }
             }
         }
 
         protected override void OnRenderItemImage(ToolStripItemImageRenderEventArgs e)
         {
-            if (e.Image != null)
+            if (e.Image == null) return;
+
+            var g = e.Graphics;
+            var oldInterp = g.InterpolationMode;
+            var oldSmooth = g.SmoothingMode;
+            var oldPixel = g.PixelOffsetMode;
+
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.SmoothingMode = SmoothingMode.HighQuality;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            int drawW = Math.Min(e.Image.Width, e.ImageRectangle.Width);
+            int drawH = Math.Min(e.Image.Height, e.ImageRectangle.Height);
+            int x = e.ImageRectangle.X + (e.ImageRectangle.Width - drawW) / 2;
+            int y = e.ImageRectangle.Y + (e.ImageRectangle.Height - drawH) / 2;
+            var destRect = new System.Drawing.Rectangle(x, y, drawW, drawH);
+
+            g.DrawImage(e.Image, destRect);
+
+            g.InterpolationMode = oldInterp;
+            g.SmoothingMode = oldSmooth;
+            g.PixelOffsetMode = oldPixel;
+
+            if (e.Item is ToolStripMenuItem mi && mi.Checked && mi.HasDropDownItems)
             {
-                var g = e.Graphics;
-                g.DrawImage(e.Image, e.ImageRectangle);
+                float scale = GetScale(g);
+                int badgeSize = Math.Clamp((int)Math.Round(9 * scale), 9, drawW / 2 + 4);
+                var badgeRect = new System.Drawing.Rectangle(destRect.Right - badgeSize + 1, destRect.Bottom - badgeSize + 1, badgeSize, badgeSize);
+                DrawCheckBox(g, badgeRect, scale * 0.65f);
             }
         }
     }
@@ -3493,9 +3727,18 @@ public partial class MainWindow : Window
         PipProvider.RestoreAllWindowsAndShutdown();
         _ipcServer?.Stop();
         _trayJsonWatcher?.Dispose();
+        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        var currentMenu = _trayIcon.ContextMenuStrip;
+        _trayIcon.ContextMenuStrip = null;
+        DisposeMenuStrip(currentMenu);
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
         SaveSettings();
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        Dispatcher.InvokeAsync(RebuildTrayContextMenu);
     }
 
     private void ExitApplication()
