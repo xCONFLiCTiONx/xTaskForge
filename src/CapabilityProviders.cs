@@ -233,10 +233,13 @@ public static class PipProvider
 
     private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     private static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
-    private const uint SWP_NOMOVE = 0x0002;
     private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_FRAMECHANGED = 0x0020;
     private const uint SWP_SHOWWINDOW = 0x0040;
+    private const int VK_LBUTTON = 0x01;
 
     private enum PipWindowState
     {
@@ -248,7 +251,11 @@ public static class PipProvider
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool IsWindow(IntPtr hWnd);
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
     private static readonly Dictionary<IntPtr, PipWindowState> _windowStates = new Dictionary<IntPtr, PipWindowState>();
+    private static readonly Dictionary<IntPtr, bool> _originallyLayered = new Dictionary<IntPtr, bool>();
     private static DateTime _lastEnumTime = DateTime.MinValue;
     private static List<IntPtr> _cachedPiPWindows = new List<IntPtr>();
 
@@ -395,6 +402,82 @@ public static class PipProvider
 
     public static bool IsPaused => DateTime.UtcNow < _pausedUntil;
 
+    private static void ApplyHoverHidden(IntPtr hWnd, int hoverAlpha)
+    {
+        if (!IsWindow(hWnd)) return;
+
+        int currentStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
+        if (!_originallyLayered.ContainsKey(hWnd))
+        {
+            _originallyLayered[hWnd] = (currentStyle & WS_EX_LAYERED) != 0;
+        }
+
+        int newStyle = currentStyle | WS_EX_TRANSPARENT | WS_EX_LAYERED;
+        if (newStyle != currentStyle)
+        {
+            SetWindowLong(hWnd, GWL_EXSTYLE, newStyle);
+        }
+
+        byte targetAlpha = (byte)Math.Clamp(hoverAlpha, 0, 255);
+        SetLayeredWindowAttributes(hWnd, 0, targetAlpha, LWA_ALPHA);
+        _windowStates[hWnd] = PipWindowState.HoverHidden;
+    }
+
+    private static void RestoreWindowToNormal(IntPtr hWnd)
+    {
+        if (!IsWindow(hWnd))
+        {
+            _windowStates.Remove(hWnd);
+            _originallyLayered.Remove(hWnd);
+            return;
+        }
+
+        bool wasOriginallyLayered = _originallyLayered.TryGetValue(hWnd, out bool orig) && orig;
+        int currentStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
+        bool isCurrentlyLayered = (currentStyle & WS_EX_LAYERED) != 0;
+        int newStyle = currentStyle & ~WS_EX_TRANSPARENT;
+
+        if (!wasOriginallyLayered)
+        {
+            if (isCurrentlyLayered)
+            {
+                SetLayeredWindowAttributes(hWnd, 0, 255, LWA_ALPHA);
+            }
+            newStyle &= ~WS_EX_LAYERED;
+        }
+        else if (isCurrentlyLayered)
+        {
+            SetLayeredWindowAttributes(hWnd, 0, 255, LWA_ALPHA);
+        }
+
+        if (newStyle != currentStyle)
+        {
+            SetWindowLong(hWnd, GWL_EXSTYLE, newStyle);
+            // Notify DWM/Chromium that extended frame styles changed so DirectComposition
+            // rendering and non-client resize borders are cleanly restored.
+            SetWindowPos(hWnd, IntPtr.Zero, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    }
+
+    private static HashSet<IntPtr> CollectAllKnownPiPWindows()
+    {
+        var all = new HashSet<IntPtr>();
+        try
+        {
+            foreach (var hWnd in FindPiPWindows())
+                all.Add(hWnd);
+        }
+        catch { }
+
+        foreach (var hWnd in _originallyLayered.Keys)
+            all.Add(hWnd);
+        foreach (var hWnd in _windowStates.Keys)
+            all.Add(hWnd);
+
+        return all;
+    }
+
     public static (bool success, string message) ToggleClickThrough(int hoverAlpha = 0)
     {
         lock (_lock)
@@ -428,20 +511,14 @@ public static class PipProvider
 
             try
             {
-                var windows = FindPiPWindows();
-                foreach (var hWnd in windows)
+                foreach (var hWnd in CollectAllKnownPiPWindows())
                 {
-                    if (!IsWindow(hWnd)) continue;
-                    _windowStates[hWnd] = PipWindowState.OpaqueNormal;
-                    int style = GetWindowLong(hWnd, GWL_EXSTYLE);
-                    int newStyle = style & ~WS_EX_TRANSPARENT;
-                    SetWindowLong(hWnd, GWL_EXSTYLE, newStyle);
-                    SetLayeredWindowAttributes(hWnd, 0, 255, LWA_ALPHA);
+                    RestoreWindowToNormal(hWnd);
+                    if (IsWindow(hWnd))
+                        _windowStates[hWnd] = PipWindowState.OpaqueNormal;
                 }
             }
             catch { }
-
-            StartHoverTracking();
         }
         return (true, $"PiP Click-Through paused for {seconds} seconds.");
     }
@@ -480,32 +557,52 @@ public static class PipProvider
             _pausedUntil = DateTime.MinValue;
             _hoverTimer?.Dispose();
             _hoverTimer = null;
-            _windowStates.Clear();
             _cachedPiPWindows.Clear();
 
             try
             {
-                var windows = FindPiPWindows();
-                foreach (var hWnd in windows)
+                foreach (var hWnd in CollectAllKnownPiPWindows())
                 {
-                    if (!IsWindow(hWnd)) continue;
-                    int style = GetWindowLong(hWnd, GWL_EXSTYLE);
-                    int newStyle = style & ~WS_EX_TRANSPARENT;
-                    SetWindowLong(hWnd, GWL_EXSTYLE, newStyle);
-                    SetLayeredWindowAttributes(hWnd, 0, 255, LWA_ALPHA);
+                    RestoreWindowToNormal(hWnd);
                 }
             }
             catch { }
+
+            _windowStates.Clear();
+            _originallyLayered.Clear();
         }
     }
 
     private static void CheckHoverState(int hoverAlpha)
     {
+        if (!System.Threading.Monitor.TryEnter(_lock))
+            return;
+
         try
         {
             if (!_hoverTrackingActive) return;
 
             var windows = GetOrRefreshPiPWindows();
+            var activeSet = new HashSet<IntPtr>(windows);
+
+            // Restore any previously modified window that is no longer in the active PiP list
+            // (e.g., if Chrome resized it past the 60% threshold or closed it) so it never gets orphaned.
+            if (_originallyLayered.Count > 0)
+            {
+                var orphaned = new List<IntPtr>();
+                foreach (var hWnd in _originallyLayered.Keys)
+                {
+                    if (!activeSet.Contains(hWnd))
+                        orphaned.Add(hWnd);
+                }
+                foreach (var hWnd in orphaned)
+                {
+                    RestoreWindowToNormal(hWnd);
+                    _windowStates.Remove(hWnd);
+                    _originallyLayered.Remove(hWnd);
+                }
+            }
+
             if (windows.Count == 0) return;
 
             if (IsPaused || IsShellForeground())
@@ -515,10 +612,8 @@ public static class PipProvider
                     if (!IsWindow(hWnd)) continue;
                     if (_windowStates.TryGetValue(hWnd, out var state) && state == PipWindowState.HoverHidden)
                     {
+                        RestoreWindowToNormal(hWnd);
                         _windowStates[hWnd] = PipWindowState.OpaqueNormal;
-                        int currentStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
-                        SetWindowLong(hWnd, GWL_EXSTYLE, currentStyle & ~WS_EX_TRANSPARENT);
-                        SetLayeredWindowAttributes(hWnd, 0, 255, LWA_ALPHA);
                     }
                 }
                 return;
@@ -526,39 +621,50 @@ public static class PipProvider
 
             if (!GetCursorPos(out POINT pt)) return;
 
+            IntPtr fgWindow = GetForegroundWindow();
+            bool leftMouseDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+
             foreach (var hWnd in windows)
             {
-                if (!GetWindowRect(hWnd, out RECT rect)) continue;
+                if (!IsWindow(hWnd) || !GetWindowRect(hWnd, out RECT rect)) continue;
 
                 bool isMouseOver = pt.X >= rect.Left && pt.X <= rect.Right &&
                                    pt.Y >= rect.Top && pt.Y <= rect.Bottom;
 
                 PipWindowState targetState = isMouseOver ? PipWindowState.HoverHidden : PipWindowState.OpaqueNormal;
 
-                if (_windowStates.TryGetValue(hWnd, out var currentState) && currentState == targetState)
+                if (_windowStates.TryGetValue(hWnd, out var currentState))
                 {
+                    if (currentState == targetState) continue;
+                }
+                else if (targetState == PipWindowState.OpaqueNormal)
+                {
+                    // Newly seen PiP window with cursor outside it: leave native Win32 styles completely untouched.
+                    _windowStates[hWnd] = PipWindowState.OpaqueNormal;
                     continue;
                 }
-
-                _windowStates[hWnd] = targetState;
-                int currentStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
 
                 switch (targetState)
                 {
                     case PipWindowState.HoverHidden:
-                        SetWindowLong(hWnd, GWL_EXSTYLE, currentStyle | WS_EX_TRANSPARENT | WS_EX_LAYERED);
-                        byte targetAlpha = (byte)Math.Clamp(hoverAlpha, 0, 255);
-                        SetLayeredWindowAttributes(hWnd, 0, targetAlpha, LWA_ALPHA);
+                        // Do not hide the PiP window while the user is actively dragging/resizing it.
+                        if (fgWindow == hWnd && leftMouseDown)
+                            continue;
+                        ApplyHoverHidden(hWnd, hoverAlpha);
                         break;
 
                     case PipWindowState.OpaqueNormal:
-                        SetWindowLong(hWnd, GWL_EXSTYLE, (currentStyle & ~WS_EX_TRANSPARENT) | WS_EX_LAYERED);
-                        SetLayeredWindowAttributes(hWnd, 0, 255, LWA_ALPHA);
+                        RestoreWindowToNormal(hWnd);
+                        _windowStates[hWnd] = PipWindowState.OpaqueNormal;
                         break;
                 }
             }
         }
         catch { }
+        finally
+        {
+            System.Threading.Monitor.Exit(_lock);
+        }
     }
 }
 

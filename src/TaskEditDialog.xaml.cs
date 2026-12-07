@@ -138,12 +138,12 @@ public partial class TaskEditDialog : Window
             }
             catch (Exception ex)
             {
-                System.Windows.MessageBox.Show(this, $"Could not open script in Notepad: {ex.Message}", "Open Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                DarkMessageBox.Show(this, $"Could not open script in Notepad: {ex.Message}", "Open Failed", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
         else
         {
-            System.Windows.MessageBox.Show(this, "Script file does not exist at specified path.", "File Not Found", MessageBoxButton.OK, MessageBoxImage.Warning);
+            DarkMessageBox.Show(this, "Script file does not exist at specified path.", "File Not Found", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -154,13 +154,13 @@ public partial class TaskEditDialog : Window
 
         if (string.IsNullOrWhiteSpace(name))
         {
-            System.Windows.MessageBox.Show(this, "Please enter a task name.", "Name Required", MessageBoxButton.OK, MessageBoxImage.Warning);
+            DarkMessageBox.Show(this, "Please enter a task name.", "Name Required", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
         if (string.IsNullOrWhiteSpace(script))
         {
-            System.Windows.MessageBox.Show(this, "Please specify a script path or target executable.", "Target Required", MessageBoxButton.OK, MessageBoxImage.Warning);
+            DarkMessageBox.Show(this, "Please specify a script path or target executable.", "Target Required", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -181,7 +181,7 @@ public partial class TaskEditDialog : Window
             if (!SilentElevationHelper.RegisterOrUpdateTask(
                 $"task_{Task.Id}", Task.ScriptPath, Task.Arguments, Task.Launcher, Task.WorkingDirectory, Task.RunHidden, out string? err))
             {
-                System.Windows.MessageBox.Show(this, $"Could not register Task Scheduler entry for silent elevation:\n{err}", "Silent Elevation Setup", MessageBoxButton.OK, MessageBoxImage.Warning);
+                DarkMessageBox.Show(this, $"Could not register Task Scheduler entry for silent elevation:\n{err}", "Silent Elevation Setup", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
 

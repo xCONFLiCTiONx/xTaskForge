@@ -29,7 +29,7 @@ public partial class App : System.Windows.Application
 
         if (SilentElevationHelper.IsRunningAsAdmin())
         {
-            System.Windows.MessageBox.Show(
+            DarkMessageBox.Show(
                 "xTaskForge is not allowed to run as Administrator.\n\nPlease launch xTaskForge normally as your standard user account. Individual scripts and tray items can still be elevated using 'Run as Administrator' or 'Silent Elevate (Task Scheduler)'.",
                 "xTaskForge — Elevation Not Allowed",
                 MessageBoxButton.OK,

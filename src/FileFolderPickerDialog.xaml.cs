@@ -96,7 +96,7 @@ public partial class FileFolderPickerDialog : Window
         {
             if (!Directory.Exists(path))
             {
-                System.Windows.MessageBox.Show(this, $"Directory does not exist:\n{path}", "Directory Not Found",
+                DarkMessageBox.Show(this, $"Directory does not exist:\n{path}", "Directory Not Found",
                     MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
@@ -107,7 +107,7 @@ public partial class FileFolderPickerDialog : Window
         }
         catch (Exception ex)
         {
-            System.Windows.MessageBox.Show(this, $"Could not open directory: {ex.Message}", "Error",
+            DarkMessageBox.Show(this, $"Could not open directory: {ex.Message}", "Error",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -152,12 +152,12 @@ public partial class FileFolderPickerDialog : Window
         }
         catch (UnauthorizedAccessException)
         {
-            System.Windows.MessageBox.Show(this, "Access denied to this folder.", "Permission Denied",
+            DarkMessageBox.Show(this, "Access denied to this folder.", "Permission Denied",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         catch (Exception ex)
         {
-            System.Windows.MessageBox.Show(this, $"Error reading directory: {ex.Message}", "Error",
+            DarkMessageBox.Show(this, $"Error reading directory: {ex.Message}", "Error",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
 

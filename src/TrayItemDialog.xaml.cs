@@ -117,7 +117,7 @@ public partial class TrayItemDialog : Window
         }
         catch (Exception ex)
         {
-            System.Windows.MessageBox.Show($"Could not open Windows icon picker: {ex.Message}", "Icon Picker Error", MessageBoxButton.OK, MessageBoxImage.Warning);
+            DarkMessageBox.Show($"Could not open Windows icon picker: {ex.Message}", "Icon Picker Error", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -313,14 +313,14 @@ public partial class TrayItemDialog : Window
         bool isSep = IsSeparatorCheckBox.IsChecked == true;
         if (!isSep && string.IsNullOrWhiteSpace(TitleBox.Text))
         {
-            System.Windows.MessageBox.Show(this, "Please enter a title for the menu item.", "Title Required", MessageBoxButton.OK, MessageBoxImage.Warning);
+            DarkMessageBox.Show(this, "Please enter a title for the menu item.", "Title Required", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
         bool isSub = IsSubmenuCheckBox.IsChecked == true && !isSep;
         if (!isSub && Item.Items is { Count: > 0 })
         {
-            System.Windows.MessageBox.Show(this, "This submenu still contains items. Remove or move them before turning it back into a normal item.", "Submenu Not Empty", MessageBoxButton.OK, MessageBoxImage.Warning);
+            DarkMessageBox.Show(this, "This submenu still contains items. Remove or move them before turning it back into a normal item.", "Submenu Not Empty", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -363,7 +363,7 @@ public partial class TrayItemDialog : Window
                 if (!SilentElevationHelper.RegisterOrUpdateTask(
                     $"tray_{Item.Id}", Item.Command, Item.Arguments, null, Item.WorkingDirectory, Item.RunHidden, out string? err))
                 {
-                    System.Windows.MessageBox.Show(this, $"Could not register Task Scheduler entry for silent elevation:\n{err}", "Silent Elevation Setup", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    DarkMessageBox.Show(this, $"Could not register Task Scheduler entry for silent elevation:\n{err}", "Silent Elevation Setup", MessageBoxButton.OK, MessageBoxImage.Warning);
                 }
             }
         }

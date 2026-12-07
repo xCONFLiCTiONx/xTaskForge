@@ -2071,13 +2071,21 @@ public partial class MainWindow : Window
                 // Synchronize audio devices into 'Output Devices' secondary menu layer
                 SyncAudioDevicesInMenu();
 
-                // Auto-start PiP Click-Through Cursor Tracking if enabled in settings on startup
+                // Synchronize PiP Click-Through Cursor Tracking with settings on startup/reload
                 var pipItem = FindMenuItemByIdOrTitle(_trayConfig.Items, "pip_clickthrough")
                            ?? _trayConfig.Items.FirstOrDefault(i => i.Command == "native:pip_clickthrough" || i.Command == "pip_clickthrough");
                 if (pipItem != null && pipItem.Checked)
                 {
-                    PipProvider.StartHoverTracking();
-                    Log("[PiP] Restored PiP Click-Through Cursor Tracking from settings (Active on startup).");
+                    if (!PipProvider.IsTrackingActive)
+                    {
+                        PipProvider.StartHoverTracking();
+                        Log("[PiP] Restored PiP Click-Through Cursor Tracking from settings (Active).");
+                    }
+                }
+                else if (pipItem != null && !pipItem.Checked && PipProvider.IsTrackingActive)
+                {
+                    PipProvider.RestoreAllWindowsAndShutdown();
+                    Log("[PiP] Stopped PiP Click-Through Cursor Tracking from settings (Disabled).");
                 }
 
                 if (string.IsNullOrWhiteSpace(_trayConfig.DoubleClickCommand) ||
@@ -3758,7 +3766,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             Log($"Error with Windows icon picker: {ex.Message}");
-            System.Windows.MessageBox.Show(
+            DarkMessageBox.Show(
                 $"Could not open Windows icon picker: {ex.Message}",
                 "Icon Picker Error",
                 MessageBoxButton.OK,
