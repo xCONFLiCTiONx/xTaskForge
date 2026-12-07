@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text.Json;
 
@@ -21,6 +21,8 @@ public sealed class CommandBroker
     public Func<string, string, object?>? SetItemIconHandler { get; set; }
     public Func<string, object?>? ApplyTooltipHandler { get; set; }
     public Func<CommandResult>? CycleAudioHandler { get; set; }
+    public Func<CommandResult>? ColorGrabHandler { get; set; }
+    public Func<CommandResult>? ColorPickHandler { get; set; }
     public Func<object>? AudioStatusHandler { get; set; }
     public Func<string, string, object?>? SetStateVariableHandler { get; set; }
     public Func<string, object?>? GetStateVariableHandler { get; set; }
@@ -63,6 +65,7 @@ public sealed class CommandBroker
                             "display.applyProfile", "display.setResolution", "display.toggleHdr",
                             "power.preventSleep", "power.releaseSleep", "power.getStatus",
                             "pip.clickThrough", "pip.pause", "pip.unpause",
+                            "color.grab", "color.pick",
                             "task.run", "icon.set", "item.icon", "tooltip.set",
                             "state.set", "state.get", "state.toggle", "state.clear", "state.list",
                             "condition.evaluate"
@@ -213,6 +216,21 @@ public sealed class CommandBroker
                     var (ok, msg) = PipProvider.ResumeClickThrough();
                     return ok ? CommandResult.Ok(msg) : CommandResult.Fail(msg);
                 }
+
+                case "color.grab":
+                case "native:color_grab":
+                case "native:grab_color":
+                case "native:color_picker":
+                    if (ColorGrabHandler != null)
+                        return ColorGrabHandler.Invoke();
+                    return CommandResult.Fail("Color grab handler not initialized");
+
+                case "color.pick":
+                case "native:color_pick":
+                case "native:pick_color":
+                    if (ColorPickHandler != null)
+                        return ColorPickHandler.Invoke();
+                    return CommandResult.Fail("Color pick handler not initialized");
 
                 case "wifi.optimize":
                 case "wifi.enforce":

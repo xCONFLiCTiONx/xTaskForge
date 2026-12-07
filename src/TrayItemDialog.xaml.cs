@@ -101,6 +101,7 @@ public partial class TrayItemDialog : Window
     private void IconHeadphones_Click(object sender, RoutedEventArgs e) => IconBox.Text = "headphones.ico";
     private void IconBluetooth_Click(object sender, RoutedEventArgs e) => IconBox.Text = "bluetooth.ico";
     private void IconSpeakers_Click(object sender, RoutedEventArgs e) => IconBox.Text = "speakers.ico";
+    private void IconColorPicker_Click(object sender, RoutedEventArgs e) => IconBox.Text = "colorpicker.ico";
     private void IconAuto_Click(object sender, RoutedEventArgs e) => IconBox.Text = "";
 
     private void BrowseIcon_Click(object sender, RoutedEventArgs e)
@@ -133,6 +134,24 @@ public partial class TrayItemDialog : Window
         TitleBox.Text = "⏸️ Pause PiP Click-Through (10s)";
         CommandBox.Text = "native:pip_pause";
         ArgumentsBox.Text = "10";
+        IsSeparatorCheckBox.IsChecked = false;
+    }
+
+    private void PresetColorGrab_Click(object sender, RoutedEventArgs e)
+    {
+        TitleBox.Text = "Grab Color";
+        CommandBox.Text = "native:color_grab";
+        ArgumentsBox.Text = "";
+        IconBox.Text = "colorpicker.ico";
+        IsSeparatorCheckBox.IsChecked = false;
+    }
+
+    private void PresetColorPick_Click(object sender, RoutedEventArgs e)
+    {
+        TitleBox.Text = "Pick Color";
+        CommandBox.Text = "native:color_pick";
+        ArgumentsBox.Text = "";
+        IconBox.Text = "colorpicker.ico";
         IsSeparatorCheckBox.IsChecked = false;
     }
 

@@ -55,6 +55,8 @@
           <TextBlock Text="Presets: " Foreground="#737D8D" FontSize="10" VerticalAlignment="Center" Margin="0,0,4,0"/>
           <Button Content="PiP Overlay" Click="PresetPipOverlay_Click" Background="#3B261D" Foreground="#F09B75" Padding="6,2" FontSize="10" Margin="0,0,4,2"/>
           <Button Content="PiP Pause (10s)" Click="PresetPipPause_Click" Background="#3B261D" Foreground="#F09B75" Padding="6,2" FontSize="10" Margin="0,0,4,2"/>
+          <Button Content="Grab Color" Click="PresetColorGrab_Click" Background="#2B1B2A" Foreground="#E599F7" Padding="6,2" FontSize="10" Margin="0,0,4,2"/>
+          <Button Content="Pick Color" Click="PresetColorPick_Click" Background="#2B1B2A" Foreground="#E599F7" Padding="6,2" FontSize="10" Margin="0,0,4,2"/>
           <Button Content="Next Audio" Click="PresetNextAudio_Click" Background="#282218" Foreground="#E5C07B" Padding="6,2" FontSize="10" Margin="0,0,4,2"/>
           <Button Content="Open Window" Click="PresetOpen_Click" Background="#1D2A40" Foreground="#61AFEF" Padding="6,2" FontSize="10" Margin="0,0,4,2"/>
           <Button Content="4K Res" Click="Preset4k_Click" Background="#1B2B24" Foreground="#9FE4B9" Padding="6,2" FontSize="10" Margin="0,0,4,2"/>
@@ -85,6 +87,7 @@
           <Button Content="🎧 Headphones" Click="IconHeadphones_Click" Background="#1D2A40" Foreground="#61AFEF" Padding="6,2" FontSize="10" Margin="0,0,4,0"/>
           <Button Content="📶 Bluetooth" Click="IconBluetooth_Click" Background="#1D2A40" Foreground="#61AFEF" Padding="6,2" FontSize="10" Margin="0,0,4,0"/>
           <Button Content="🔊 Speakers" Click="IconSpeakers_Click" Background="#1D2A40" Foreground="#61AFEF" Padding="6,2" FontSize="10" Margin="0,0,4,0"/>
+          <Button Content="🎨 Color Picker" Click="IconColorPicker_Click" Background="#2B1B2A" Foreground="#E599F7" Padding="6,2" FontSize="10" Margin="0,0,4,0"/>
           <Button Content="↺ Auto / Default" Click="IconAuto_Click" Background="#252A34" Foreground="#9BA4B4" Padding="6,2" FontSize="10" Margin="0"/>
         </StackPanel>
       </StackPanel>

@@ -586,7 +586,6 @@ public partial class MainWindow : Window
     {
         float dpiScale = GetTrayMenuDpiScale();
         int iconSize = GetTrayMenuIconSize(dpiScale);
-        int menuPadY = Math.Max(2, (int)Math.Round(4 * dpiScale));
         var renderer = new DarkMenuRenderer();
         bool showImageMargin = MenuNeedsImageMargin(_trayConfig.Items);
 
@@ -598,10 +597,15 @@ public partial class MainWindow : Window
             ShowCheckMargin = false,
             ShowImageMargin = showImageMargin,
             ImageScalingSize = new System.Drawing.Size(iconSize, iconSize),
-            Padding = new System.Windows.Forms.Padding(0, menuPadY, 0, menuPadY)
+            Padding = new System.Windows.Forms.Padding(1)
         };
 
-        menu.Opening += (_, _) => RefreshDynamicMenuItems(menu.Items);
+        menu.Opening += (_, _) =>
+        {
+            RefreshDynamicMenuItems(menu.Items);
+            LayoutDarkMenu(menu);
+        };
+        menu.Opened += (_, _) => LayoutDarkMenu(menu);
 
         // 1. DYNAMIC CUSTOM ITEMS (From scripts or tray_menu.json)
         if (_trayConfig.Items.Count > 0)
@@ -611,19 +615,14 @@ public partial class MainWindow : Window
         }
 
         // 2. SYSTEM DEFAULT ITEMS (Always present at bottom)
-        int itemPadY = Math.Max(2, (int)Math.Round(3 * dpiScale));
         var openItem = new ToolStripMenuItem("Open xTaskForge", null, (_, _) => Dispatcher.Invoke(ShowMainWindow))
         {
-            Font = new System.Drawing.Font(menu.Font, System.Drawing.FontStyle.Bold),
-            Padding = new System.Windows.Forms.Padding(0, itemPadY, 0, itemPadY)
+            Font = new System.Drawing.Font(menu.Font, System.Drawing.FontStyle.Bold)
         };
         menu.Items.Add(openItem);
 
         menu.Items.Add(new ToolStripSeparator());
-        var exitItem = new ToolStripMenuItem("Exit", null, (_, _) => Dispatcher.Invoke(ExitApplication))
-        {
-            Padding = new System.Windows.Forms.Padding(0, itemPadY, 0, itemPadY)
-        };
+        var exitItem = new ToolStripMenuItem("Exit", null, (_, _) => Dispatcher.Invoke(ExitApplication));
         menu.Items.Add(exitItem);
 
         var oldMenu = _trayIcon.ContextMenuStrip;
@@ -641,8 +640,14 @@ public partial class MainWindow : Window
             : (_trayConfig.DoubleClickCommand.StartsWith("native:") ? _trayConfig.DoubleClickCommand : System.IO.Path.GetFileName(_trayConfig.DoubleClickCommand));
     }
 
-    private static float GetTrayMenuDpiScale()
+    private float GetTrayMenuDpiScale()
     {
+        try
+        {
+            var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
+            if (dpi.DpiScaleX > 0) return Math.Clamp((float)dpi.DpiScaleX, 1f, 4f);
+        }
+        catch { }
         try
         {
             using var g = System.Drawing.Graphics.FromHwnd(IntPtr.Zero);
@@ -1024,11 +1029,94 @@ public partial class MainWindow : Window
         }
     }
 
+    private static void LayoutDarkMenu(ToolStripDropDownMenu menu)
+    {
+        if (!menu.IsHandleCreated)
+            menu.CreateControl();
+
+        using var g = menu.CreateGraphics();
+        float scale = g.DpiX > 0
+            ? Math.Clamp(g.DpiX / 96f, 1f, 4f)
+            : (menu.DeviceDpi > 0 ? Math.Clamp(menu.DeviceDpi / 96f, 1f, 4f) : 1f);
+
+        int iconSize = Math.Clamp((int)Math.Round(16f * scale), 16, 64);
+        menu.ImageScalingSize = new System.Drawing.Size(iconSize, iconSize);
+
+        var (outerX, outerY, innerX, _, _, textX, arrowW) = DarkMenuRenderer.GetLayoutMetrics(menu, scale);
+        int arrowGap = Math.Max(6, (int)Math.Round(DarkMenuRenderer.ArrowGap * scale));
+        int checkGap = Math.Max(8, (int)Math.Round(10 * scale));
+        int checkW = Math.Max(13, (int)Math.Round(14 * scale));
+        int plainRightPad = Math.Max(2, (int)Math.Round(DarkMenuRenderer.PlainRightPad * scale));
+
+        int maxWidth = Math.Max(120, (int)Math.Round(130 * scale));
+        var visibleItems = new List<ToolStripItem>();
+
+        foreach (ToolStripItem item in menu.Items)
+        {
+            if (!item.Available) continue;
+            visibleItems.Add(item);
+
+            if (item is ToolStripMenuItem mi)
+            {
+                var textSize = TextRenderer.MeasureText(
+                    g,
+                    mi.Text ?? string.Empty,
+                    mi.Font,
+                    new System.Drawing.Size(int.MaxValue, int.MaxValue),
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+
+                int rightZone;
+                if (mi.HasDropDownItems)
+                    rightZone = arrowGap + arrowW + innerX + outerX;
+                else if (mi.Image != null && mi.Tag is TrayMenuItemDefinition def && IsCheckableCommand(def.Command))
+                    rightZone = checkGap + checkW + innerX + outerX;
+                else
+                    rightZone = plainRightPad + innerX + outerX;
+
+                int itemW = textX + textSize.Width + rightZone;
+                if (itemW > maxWidth) maxWidth = itemW;
+            }
+        }
+
+        int sepHeight = Math.Max(7, (int)Math.Round(8 * scale));
+        menu.Padding = new System.Windows.Forms.Padding(1);
+        int totalHeight = 4; // WinForms ToolStripDropDownMenu starts items at Y=2 (2px top + 2px bottom)
+
+        for (int i = 0; i < visibleItems.Count; i++)
+        {
+            var item = visibleItems[i];
+            int topMargin = (i == 0) ? outerY : 0;
+            int bottomMargin = (i == visibleItems.Count - 1) ? outerY : 0;
+            item.Margin = new System.Windows.Forms.Padding(0, topMargin, 0, bottomMargin);
+
+            if (item is ToolStripSeparator)
+            {
+                item.AutoSize = false;
+                item.Size = new System.Drawing.Size(maxWidth, sepHeight);
+                totalHeight += sepHeight + topMargin + bottomMargin;
+            }
+            else if (item is ToolStripMenuItem mi)
+            {
+                var textSize = TextRenderer.MeasureText(
+                    g,
+                    mi.Text ?? string.Empty,
+                    mi.Font,
+                    new System.Drawing.Size(int.MaxValue, int.MaxValue),
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+
+                int itemH = Math.Max(iconSize, textSize.Height) + Math.Max(5, (int)Math.Round(DarkMenuRenderer.ItemVerticalPad * scale));
+                mi.AutoSize = false;
+                mi.Size = new System.Drawing.Size(maxWidth, itemH);
+                totalHeight += itemH + topMargin + bottomMargin;
+            }
+        }
+
+        menu.AutoSize = false;
+        menu.Size = new System.Drawing.Size(maxWidth + 2, totalHeight);
+    }
+
     private void PopulateMenuItems(ToolStripItemCollection targetCollection, IEnumerable<TrayMenuItemDefinition> items, ToolStripRenderer renderer, float dpiScale, int iconSize)
     {
-        int itemPadY = Math.Max(2, (int)Math.Round(3 * dpiScale));
-        int menuPadY = Math.Max(2, (int)Math.Round(4 * dpiScale));
-
         foreach (var item in items)
         {
             if (item.IsSeparator)
@@ -1043,7 +1131,6 @@ public partial class MainWindow : Window
                 Checked = captured.Checked,
                 Tag = captured,
                 ImageScaling = ToolStripItemImageScaling.None,
-                Padding = new System.Windows.Forms.Padding(0, itemPadY, 0, itemPadY),
                 ToolTipText = captured.SilentElevate ? "Runs Elevated Silently (Task Scheduler)" : (captured.RunAsAdmin ? "Runs as Administrator (Elevated)" : "")
             };
             if (!EvaluateCondition(captured.VisibleWhen)) menuItem.Visible = false;
@@ -1055,15 +1142,18 @@ public partial class MainWindow : Window
 
             if (captured.HasItems)
             {
+                bool subShowImageMargin = MenuNeedsImageMargin(captured.Items!);
                 if (menuItem.DropDown is ToolStripDropDownMenu dropDownMenu)
                 {
                     dropDownMenu.Renderer = renderer;
                     dropDownMenu.BackColor = System.Drawing.Color.FromArgb(22, 25, 32);
                     dropDownMenu.ForeColor = System.Drawing.Color.FromArgb(240, 242, 246);
                     dropDownMenu.ShowCheckMargin = false;
-                    dropDownMenu.ShowImageMargin = MenuNeedsImageMargin(captured.Items!);
+                    dropDownMenu.ShowImageMargin = subShowImageMargin;
                     dropDownMenu.ImageScalingSize = new System.Drawing.Size(iconSize, iconSize);
-                    dropDownMenu.Padding = new System.Windows.Forms.Padding(0, menuPadY, 0, menuPadY);
+                    dropDownMenu.Padding = new System.Windows.Forms.Padding(1);
+                    dropDownMenu.Opening += (_, _) => LayoutDarkMenu(dropDownMenu);
+                    dropDownMenu.Opened += (_, _) => LayoutDarkMenu(dropDownMenu);
                 }
                 PopulateMenuItems(menuItem.DropDownItems, captured.Items!, renderer, dpiScale, iconSize);
             }
@@ -1504,14 +1594,29 @@ public partial class MainWindow : Window
         private static float GetScale(System.Drawing.Graphics g) =>
             g.DpiX > 0 ? Math.Clamp(g.DpiX / 96f, 1f, 4f) : 1f;
 
-        private static (int iconX, int iconSize, int textX) GetImageMarginMetrics(ToolStrip? strip, float scale)
+        // Tray menu spacing knobs (base pixels at 96 DPI, auto-scaled by monitor DPI)
+        internal const float OuterMarginX = 3f;    // Left/right margin between menu border and hover pill
+        internal const float OuterMarginY = 3f;    // Top/bottom margin between menu border and first/last item
+        internal const float InnerPadX = 5f;       // Padding inside hover pill (left of icon, right of arrow)
+        internal const float IconTextGap = 6f;     // Space between icon and label text
+        internal const float ArrowGap = 8f;        // Space between label text and submenu triangle
+        internal const float PlainRightPad = 4f;   // Extra right padding on items without a submenu triangle
+        internal const float ItemVerticalPad = 6f; // Total vertical padding per menu row
+
+        internal static (int outerX, int outerY, int innerX, int iconX, int iconSize, int textX, int arrowW) GetLayoutMetrics(ToolStrip? strip, float scale)
         {
-            int iconX = Math.Max(8, (int)Math.Round(10 * scale));
+            int outerX = Math.Max(2, (int)Math.Round(OuterMarginX * scale));
+            int outerY = Math.Max(2, (int)Math.Round(OuterMarginY * scale));
+            int innerX = Math.Max(4, (int)Math.Round(InnerPadX * scale));
+            int iconX = outerX + innerX;
             int iconSize = strip != null && strip.ImageScalingSize.Width > 0
                 ? strip.ImageScalingSize.Width
                 : Math.Max(16, (int)Math.Round(16 * scale));
-            int gap = Math.Max(6, (int)Math.Round(8 * scale));
-            return (iconX, iconSize, iconX + iconSize + gap);
+            int gap = Math.Max(5, (int)Math.Round(IconTextGap * scale));
+            bool showImageMargin = strip is ToolStripDropDownMenu ddm && ddm.ShowImageMargin;
+            int textX = showImageMargin ? (iconX + iconSize + gap) : iconX;
+            int arrowW = Math.Max(8, (int)Math.Round(10 * scale));
+            return (outerX, outerY, innerX, iconX, iconSize, textX, arrowW);
         }
 
         private static GraphicsPath CreateRoundedRectPath(System.Drawing.Rectangle rect, int radius)
@@ -1582,7 +1687,8 @@ public partial class MainWindow : Window
         protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
         {
             float scale = GetScale(e.Graphics);
-            int pad = (int)Math.Round(10 * scale);
+            var (outerX, _, innerX, _, _, _, _) = GetLayoutMetrics(e.ToolStrip, scale);
+            int pad = outerX + innerX;
             int y = e.Item.Height / 2;
             using var pen = new System.Drawing.Pen(System.Drawing.Color.FromArgb(48, 54, 66));
             e.Graphics.DrawLine(pen, pad, y, Math.Max(pad, e.Item.Width - pad), y);
@@ -1592,15 +1698,15 @@ public partial class MainWindow : Window
         {
             var g = e.Graphics;
             float scale = GetScale(g);
-            int mx = Math.Max(2, (int)Math.Round(4 * scale));
+            var (outerX, _, _, _, _, _, _) = GetLayoutMetrics(e.ToolStrip, scale);
             int my = Math.Max(1, (int)Math.Round(1 * scale));
-            var rect = new System.Drawing.Rectangle(mx, my, Math.Max(0, e.Item.Width - mx * 2), Math.Max(0, e.Item.Height - my * 2));
+            var rect = new System.Drawing.Rectangle(outerX, my, Math.Max(0, e.Item.Width - outerX * 2), Math.Max(0, e.Item.Height - my * 2));
 
             if (e.Item.Selected && e.Item.Enabled)
             {
                 var oldMode = g.SmoothingMode;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                int radius = Math.Max(3, (int)Math.Round(4 * scale));
+                int radius = Math.Max(3, (int)Math.Round(5 * scale));
                 using var path = CreateRoundedRectPath(new System.Drawing.Rectangle(rect.X, rect.Y, Math.Max(0, rect.Width - 1), Math.Max(0, rect.Height - 1)), radius);
                 using var fillBrush = new SolidBrush(System.Drawing.Color.FromArgb(34, 40, 52));
                 using var borderPen = new System.Drawing.Pen(System.Drawing.Color.FromArgb(58, 68, 88));
@@ -1621,26 +1727,46 @@ public partial class MainWindow : Window
                 ? System.Drawing.Color.FromArgb(110, 118, 132)
                 : (e.Item.Selected ? System.Drawing.Color.White : System.Drawing.Color.FromArgb(240, 242, 246));
 
-            if (e.ToolStrip is ToolStripDropDownMenu dropDown && dropDown.ShowImageMargin)
-            {
-                float scale = GetScale(e.Graphics);
-                var (_, _, textX) = GetImageMarginMetrics(dropDown, scale);
-                int rightMargin = Math.Max(8, (int)Math.Round(10 * scale));
-                int maxWidth = Math.Max(0, e.Item.Width - textX - rightMargin);
-                e.TextRectangle = new System.Drawing.Rectangle(textX, e.TextRectangle.Y, Math.Max(e.TextRectangle.Width, maxWidth), e.TextRectangle.Height);
-            }
+            float scale = GetScale(e.Graphics);
+            var (outerX, _, innerX, _, _, textX, arrowW) = GetLayoutMetrics(e.ToolStrip, scale);
+            bool hasArrow = e.Item is ToolStripMenuItem mi && mi.HasDropDownItems;
+            int rightInset = hasArrow ? (outerX + innerX + arrowW + Math.Max(8, (int)Math.Round(10 * scale))) : (outerX + innerX);
+            int maxWidth = Math.Max(0, e.Item.Width - textX - rightInset);
+            e.TextRectangle = new System.Drawing.Rectangle(textX, 0, maxWidth, e.Item.Height);
+            e.TextFormat = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis;
 
             base.OnRenderItemText(e);
         }
 
         protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
         {
+            var g = e.Graphics;
+            float scale = GetScale(g);
+            var (outerX, _, innerX, _, _, _, arrowW) = GetLayoutMetrics(e.Item?.Owner, scale);
+            int itemWidth = e.Item?.Width ?? (e.ArrowRectangle.Right + outerX + innerX);
+            int itemHeight = e.Item?.Height ?? e.ArrowRectangle.Height;
+
             bool enabled = e.Item?.Enabled ?? true;
             bool selected = e.Item?.Selected ?? false;
-            e.ArrowColor = enabled
+            var arrowColor = enabled
                 ? (selected ? System.Drawing.Color.White : System.Drawing.Color.FromArgb(200, 205, 215))
                 : System.Drawing.Color.FromArgb(100, 105, 115);
-            base.OnRenderArrow(e);
+
+            float cx = itemWidth - outerX - innerX - (arrowW * 0.5f);
+            float cy = itemHeight * 0.5f;
+            float halfH = Math.Max(3.5f, 3.8f * scale);
+            float halfW = Math.Max(2.2f, 2.5f * scale);
+
+            var oldMode = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using var brush = new SolidBrush(arrowColor);
+            g.FillPolygon(brush, new[]
+            {
+                new PointF(cx - halfW, cy - halfH),
+                new PointF(cx + halfW, cy),
+                new PointF(cx - halfW, cy + halfH)
+            });
+            g.SmoothingMode = oldMode;
         }
 
         protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
@@ -1650,7 +1776,7 @@ public partial class MainWindow : Window
 
             var g = e.Graphics;
             float scale = GetScale(g);
-            var (iconX, iconSize, _) = GetImageMarginMetrics(e.ToolStrip, scale);
+            var (outerX, _, innerX, iconX, iconSize, _, _) = GetLayoutMetrics(e.ToolStrip, scale);
             int slotY = Math.Max(0, (e.Item.Height - iconSize) / 2);
 
             if (menuItem.Image == null)
@@ -1683,8 +1809,7 @@ public partial class MainWindow : Window
                 if (!menuItem.HasDropDownItems)
                 {
                     int boxSize = Math.Clamp((int)Math.Round(14 * scale), 13, e.Item.Height - 6);
-                    int rightMargin = Math.Max(6, (int)Math.Round(10 * scale));
-                    int rx = Math.Max(iconX + iconSize + 4, e.Item.Width - rightMargin - boxSize);
+                    int rx = Math.Max(iconX + iconSize + 4, e.Item.Width - outerX - innerX - boxSize);
                     int ry = (e.Item.Height - boxSize) / 2;
                     DrawCheckBox(g, new System.Drawing.Rectangle(rx, ry, boxSize, boxSize), scale);
                 }
@@ -1697,7 +1822,7 @@ public partial class MainWindow : Window
 
             var g = e.Graphics;
             float scale = GetScale(g);
-            var (iconX, iconSize, _) = GetImageMarginMetrics(e.ToolStrip, scale);
+            var (_, _, _, iconX, iconSize, _, _) = GetLayoutMetrics(e.ToolStrip, scale);
 
             var oldInterp = g.InterpolationMode;
             var oldSmooth = g.SmoothingMode;
@@ -1757,14 +1882,13 @@ public partial class MainWindow : Window
     {
         if (File.Exists(_trayMenuJsonPath)) return;
 
-        Directory.CreateDirectory(ScriptsDir);
-
         var config = new TrayConfiguration
         {
             Tooltip = "xTaskForge - Automation & System Utility",
             CurrentIcon = "icon1.ico",
             DoubleClickCommand = "native:open",
             DoubleClickArguments = "",
+            DoubleClickRunAsAdmin = false,
             Items =
             [
                 new TrayMenuItemDefinition
@@ -1772,6 +1896,7 @@ public partial class MainWindow : Window
                     Id = "output_devices_menu",
                     Title = "Output Devices",
                     Icon = "SndVol.exe,1",
+                    RunHidden = true,
                     Items =
                     [
                         new TrayMenuItemDefinition
@@ -1779,26 +1904,17 @@ public partial class MainWindow : Window
                             Id = "346f0650670b40a89310e694d4f918c1",
                             Title = "Next audio device",
                             Command = "native:cycle_audio_device",
-                            Arguments = ""
+                            Arguments = "",
+                            RunHidden = false
                         }
                     ]
-                },
-                new TrayMenuItemDefinition
-                {
-                    Id = "pip_pause",
-                    Title = "Pause PiP Click-Through (10s)",
-                    Command = "native:pip_pause",
-                    Arguments = "10",
-                    VisibleWhen = "pip.active",
-                    ToggledWhen = "pip.paused",
-                    ToggledTitle = "Unpause PiP Click-Through",
-                    ToggledCommand = "native:pip_unpause"
                 },
                 new TrayMenuItemDefinition
                 {
                     Id = "display_menu",
                     Title = "Display",
                     Icon = "imageres.dll,104",
+                    RunHidden = true,
                     Items =
                     [
                         new TrayMenuItemDefinition
@@ -1806,55 +1922,91 @@ public partial class MainWindow : Window
                             Id = "toggle_hdr",
                             Title = "Toggle HDR",
                             Command = "native:toggle_hdr",
-                            Arguments = ""
+                            Arguments = "",
+                            RunHidden = true
                         },
                         new TrayMenuItemDefinition
                         {
                             Id = "res_4k",
                             Title = "3840 x 2160",
                             Command = "native:res_4k",
-                            Arguments = ""
+                            Arguments = "",
+                            RunHidden = true
                         },
                         new TrayMenuItemDefinition
                         {
                             Id = "res_1080",
                             Title = "1920 x 1080",
                             Command = "native:res_1080",
-                            Arguments = ""
+                            Arguments = "",
+                            RunHidden = true
                         }
                     ]
-                },
-                new TrayMenuItemDefinition
-                {
-                    Id = "pip_clickthrough",
-                    Title = "PiP Click-Through Overlay",
-                    Command = "native:pip_clickthrough",
-                    Icon = "imageres.dll,201",
-                    Arguments = ""
                 },
                 new TrayMenuItemDefinition
                 {
                     Id = "b6f2fac85f5b4a808bc7d270ebda63e0",
                     Title = "Terminals",
                     Icon = "cmd.exe,0",
+                    RunHidden = true,
                     Items =
                     [
                         new TrayMenuItemDefinition
                         {
                             Id = "8b4aadf0de9b4b37aac6a9083fb10d31",
                             Title = "Terminal",
-                            Command = System.IO.Path.Combine(ScriptsDir, "Repo-Terminal.ps1"),
-                            Icon = "cmd.exe,0"
+                            Command = "wt.exe",
+                            Arguments = "",
+                            Icon = "cmd.exe,0",
+                            RunHidden = false,
+                            RunAsAdmin = false
                         },
                         new TrayMenuItemDefinition
                         {
                             Id = "ac27bdfefc56423e89bd07a8765effaa",
                             Title = "Terminal (admin)",
-                            Command = System.IO.Path.Combine(ScriptsDir, "Repo-Terminal.ps1"),
+                            Command = "wt.exe",
+                            Arguments = "",
                             Icon = "cmd.exe,0",
+                            RunHidden = false,
                             RunAsAdmin = true
                         }
                     ]
+                },
+                new TrayMenuItemDefinition
+                {
+                    Id = "color_picker_menu",
+                    Title = "Color Picker",
+                    Icon = "colorpicker.ico",
+                    RunHidden = true,
+                    Items =
+                    [
+                        new TrayMenuItemDefinition
+                        {
+                            Id = "color_grab",
+                            Title = "Grab Color",
+                            Command = "native:color_grab",
+                            Arguments = "",
+                            RunHidden = true
+                        },
+                        new TrayMenuItemDefinition
+                        {
+                            Id = "color_pick",
+                            Title = "Pick Color",
+                            Command = "native:color_pick",
+                            Arguments = "",
+                            RunHidden = true
+                        }
+                    ]
+                },
+                new TrayMenuItemDefinition
+                {
+                    Id = "pip_clickthrough",
+                    Title = "PiP Click-Through",
+                    Command = "native:pip_clickthrough",
+                    Icon = "imageres.dll,201",
+                    Arguments = "",
+                    RunHidden = true
                 }
             ]
         };
@@ -2266,6 +2418,28 @@ public partial class MainWindow : Window
                     return CommandResult.Ok(new { deviceName, icon });
                 return CommandResult.Fail(error ?? "Audio output cycle failed");
             });
+        };
+
+        _commandBroker.ColorGrabHandler = () =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                var (ok, msg) = ColorPickerProvider.GrabColor();
+                Log($"[ColorPicker] {msg}");
+                SetStatus(msg);
+            });
+            return CommandResult.Ok("Color grab started");
+        };
+
+        _commandBroker.ColorPickHandler = () =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                var (ok, msg) = ColorPickerProvider.PickColor();
+                Log($"[ColorPicker] {msg}");
+                SetStatus(msg);
+            });
+            return CommandResult.Ok("Color picker opened");
         };
 
         _commandBroker.ExecuteTaskHandler = taskId =>
@@ -2773,6 +2947,32 @@ public partial class MainWindow : Window
                     var (ok, msg) = PipProvider.ResumeClickThrough();
                     Log($"[PiP] {msg}");
                     SetStatus(msg);
+                    return;
+                }
+
+                case "color_grab":
+                case "grab_color":
+                case "color_picker":
+                {
+                    // Delay briefly so the tray context menu fully closes before capturing the screen
+                    _ = Task.Delay(140).ContinueWith(_ => Dispatcher.BeginInvoke(() =>
+                    {
+                        var (ok, msg) = ColorPickerProvider.GrabColor();
+                        Log($"[ColorPicker] {msg}");
+                        SetStatus(msg);
+                    }));
+                    return;
+                }
+
+                case "color_pick":
+                case "pick_color":
+                {
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        var (ok, msg) = ColorPickerProvider.PickColor();
+                        Log($"[ColorPicker] {msg}");
+                        SetStatus(msg);
+                    });
                     return;
                 }
 
