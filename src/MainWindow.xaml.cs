@@ -1063,7 +1063,7 @@ public partial class MainWindow : Window
                     mi.Text ?? string.Empty,
                     mi.Font,
                     new System.Drawing.Size(int.MaxValue, int.MaxValue),
-                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
 
                 int rightZone;
                 if (mi.HasDropDownItems)
@@ -1102,7 +1102,7 @@ public partial class MainWindow : Window
                     mi.Text ?? string.Empty,
                     mi.Font,
                     new System.Drawing.Size(int.MaxValue, int.MaxValue),
-                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
 
                 int itemH = Math.Max(iconSize, textSize.Height) + Math.Max(5, (int)Math.Round(DarkMenuRenderer.ItemVerticalPad * scale));
                 mi.AutoSize = false;
@@ -1730,10 +1730,10 @@ public partial class MainWindow : Window
             float scale = GetScale(e.Graphics);
             var (outerX, _, innerX, _, _, textX, arrowW) = GetLayoutMetrics(e.ToolStrip, scale);
             bool hasArrow = e.Item is ToolStripMenuItem mi && mi.HasDropDownItems;
-            int rightInset = hasArrow ? (outerX + innerX + arrowW + Math.Max(8, (int)Math.Round(10 * scale))) : (outerX + innerX);
+            int rightInset = hasArrow ? (outerX + innerX + arrowW + Math.Max(4, (int)Math.Round(ArrowGap * 0.5f * scale))) : (outerX + innerX);
             int maxWidth = Math.Max(0, e.Item.Width - textX - rightInset);
             e.TextRectangle = new System.Drawing.Rectangle(textX, 0, maxWidth, e.Item.Height);
-            e.TextFormat = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis;
+            e.TextFormat = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
 
             base.OnRenderItemText(e);
         }
