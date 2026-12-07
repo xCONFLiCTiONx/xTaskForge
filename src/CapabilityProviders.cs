@@ -256,14 +256,40 @@ public static class PipProvider
 
     private static readonly Dictionary<IntPtr, PipWindowState> _windowStates = new Dictionary<IntPtr, PipWindowState>();
     private static readonly Dictionary<IntPtr, bool> _originallyLayered = new Dictionary<IntPtr, bool>();
+    private static readonly Dictionary<IntPtr, RECT> _lockedBounds = new Dictionary<IntPtr, RECT>();
+    private static readonly Dictionary<IntPtr, DateTime> _lastUserInteractionUtc = new Dictionary<IntPtr, DateTime>();
+    private static readonly TimeSpan UserResizeGracePeriod = TimeSpan.FromMilliseconds(750);
+    private static readonly TimeSpan ReopenBoundsMemory = TimeSpan.FromSeconds(30);
+    private static RECT? _lastLockedBounds;
+    private static DateTime _lastLockedAtUtc = DateTime.MinValue;
     private static DateTime _lastEnumTime = DateTime.MinValue;
     private static List<IntPtr> _cachedPiPWindows = new List<IntPtr>();
+    private static readonly string _pipEventLogPath = System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "xTaskForge", "pip_events.log");
+
+    private static void LogPipEvent(string msg)
+    {
+        try
+        {
+            var dir = System.IO.Path.GetDirectoryName(_pipEventLogPath);
+            if (!string.IsNullOrEmpty(dir)) System.IO.Directory.CreateDirectory(dir);
+            if (System.IO.File.Exists(_pipEventLogPath) && new System.IO.FileInfo(_pipEventLogPath).Length > 262144)
+            {
+                System.IO.File.WriteAllText(_pipEventLogPath, $"[{DateTime.Now:HH:mm:ss.fff}] [Log rotated]\r\n");
+            }
+            System.IO.File.AppendAllText(_pipEventLogPath, $"[{DateTime.Now:HH:mm:ss.fff}] {msg}\r\n");
+        }
+        catch { }
+    }
+
+    private static string FormatRect(RECT r) => $"{r.Right - r.Left}x{r.Bottom - r.Top}@({r.Left},{r.Top})";
 
     public static bool IsTrackingActive => _hoverTrackingActive;
 
     public static List<IntPtr> GetOrRefreshPiPWindows()
     {
-        if ((DateTime.UtcNow - _lastEnumTime).TotalMilliseconds > 1000)
+        double refreshIntervalMs = _cachedPiPWindows.Count == 0 ? 250 : 1000;
+        if ((DateTime.UtcNow - _lastEnumTime).TotalMilliseconds > refreshIntervalMs)
         {
             _cachedPiPWindows = FindPiPWindows();
             _lastEnumTime = DateTime.UtcNow;
@@ -323,6 +349,23 @@ public static class PipProvider
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool EnumWindows(EnumWindowsProc enumProc, IntPtr lParam);
 
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MONITORINFO
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+
+    private const uint MONITOR_DEFAULTTONEAREST = 2;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
     private static bool IsSmallTopmostWindow(IntPtr hWnd)
     {
         // A real PiP window is a small always-on-top popup. Never match full browser windows.
@@ -330,8 +373,16 @@ public static class PipProvider
         int w = r.Right - r.Left, h = r.Bottom - r.Top;
         if (w <= 0 || h <= 0) return false;
         if ((GetWindowLong(hWnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) return false;
-        var screen = System.Windows.Forms.Screen.FromHandle(hWnd).Bounds;
-        return w <= screen.Width * 0.6 && h <= screen.Height * 0.6;
+
+        IntPtr hMon = MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST);
+        if (hMon == IntPtr.Zero) return false;
+        var mi = new MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFO>() };
+        if (!GetMonitorInfo(hMon, ref mi)) return false;
+
+        int monW = mi.rcMonitor.Right - mi.rcMonitor.Left;
+        int monH = mi.rcMonitor.Bottom - mi.rcMonitor.Top;
+        if (monW <= 0 || monH <= 0) return false;
+        return w <= monW * 0.6 && h <= monH * 0.6;
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -366,7 +417,8 @@ public static class PipProvider
 
             if (className.Equals("Chrome_WidgetWin_1", StringComparison.OrdinalIgnoreCase) &&
                 title.Equals("Picture in Picture", StringComparison.OrdinalIgnoreCase) &&
-                IsSmallTopmostWindow(hWnd))
+                (IsSmallTopmostWindow(hWnd) ||
+                 (_lockedBounds.ContainsKey(hWnd) && (GetWindowLong(hWnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0)))
             {
                 found.Add(hWnd);
             }
@@ -429,6 +481,8 @@ public static class PipProvider
         {
             _windowStates.Remove(hWnd);
             _originallyLayered.Remove(hWnd);
+            _lockedBounds.Remove(hWnd);
+            _lastUserInteractionUtc.Remove(hWnd);
             return;
         }
 
@@ -460,6 +514,77 @@ public static class PipProvider
         }
     }
 
+    private static bool RectsEqual(RECT a, RECT b) =>
+        a.Left == b.Left && a.Top == b.Top && a.Right == b.Right && a.Bottom == b.Bottom;
+
+    private static void EnforceOrUpdateLockedBounds(IntPtr hWnd, ref RECT rect, bool allowUserUpdate, DateTime nowUtc)
+    {
+        if (!_lockedBounds.TryGetValue(hWnd, out RECT locked))
+        {
+            // If a PiP window disappeared briefly (e.g. Chrome hid/recreated it on connection drop)
+            // within ReopenBoundsMemory, restore the previously locked bounds instead of accepting a grown size.
+            if (_lastLockedBounds.HasValue && (nowUtc - _lastLockedAtUtc) <= ReopenBoundsMemory)
+            {
+                locked = _lastLockedBounds.Value;
+                _lockedBounds[hWnd] = locked;
+                LogPipEvent($"REOPEN_LOCK hWnd=0x{hWnd.ToInt64():X} cur={FormatRect(rect)} -> restored={FormatRect(locked)}");
+            }
+            else
+            {
+                _lockedBounds[hWnd] = rect;
+                _lastLockedBounds = rect;
+                _lastLockedAtUtc = nowUtc;
+                LogPipEvent($"LOCK_INIT hWnd=0x{hWnd.ToInt64():X} bounds={FormatRect(rect)}");
+                return;
+            }
+        }
+
+        if (allowUserUpdate)
+        {
+            if (!RectsEqual(rect, locked))
+            {
+                LogPipEvent($"USER_UPDATE hWnd=0x{hWnd.ToInt64():X} {FormatRect(locked)} -> {FormatRect(rect)}");
+            }
+            _lockedBounds[hWnd] = rect;
+            _lastLockedBounds = rect;
+            _lastLockedAtUtc = nowUtc;
+            _lastUserInteractionUtc[hWnd] = nowUtc;
+            return;
+        }
+
+        if (_lastUserInteractionUtc.TryGetValue(hWnd, out var lastInteraction) &&
+            (nowUtc - lastInteraction) <= UserResizeGracePeriod)
+        {
+            _lockedBounds[hWnd] = rect;
+            _lastLockedBounds = rect;
+            _lastLockedAtUtc = nowUtc;
+            return;
+        }
+
+        _lastLockedBounds = locked;
+        _lastLockedAtUtc = nowUtc;
+
+        if (!RectsEqual(rect, locked))
+        {
+            int lockedW = locked.Right - locked.Left;
+            int lockedH = locked.Bottom - locked.Top;
+            if (lockedW > 0 && lockedH > 0)
+            {
+                RECT before = rect;
+                bool ok = SetWindowPos(hWnd, IntPtr.Zero, locked.Left, locked.Top, lockedW, lockedH,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+                int err = ok ? 0 : System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                RECT refreshed = rect;
+                if (GetWindowRect(hWnd, out RECT rAfter))
+                {
+                    refreshed = rAfter;
+                    rect = rAfter;
+                }
+                LogPipEvent($"ENFORCE hWnd=0x{hWnd.ToInt64():X} drifted={FormatRect(before)} target={FormatRect(locked)} after={FormatRect(refreshed)} ok={ok} err={err}");
+            }
+        }
+    }
+
     private static HashSet<IntPtr> CollectAllKnownPiPWindows()
     {
         var all = new HashSet<IntPtr>();
@@ -488,8 +613,13 @@ public static class PipProvider
             if (_hoverTrackingActive)
             {
                 _windowStates.Clear();
+                _lockedBounds.Clear();
+                _lastUserInteractionUtc.Clear();
+                _lastLockedBounds = null;
+                _lastLockedAtUtc = DateTime.MinValue;
                 _cachedPiPWindows.Clear();
                 _lastEnumTime = DateTime.MinValue;
+                LogPipEvent("TRACKING_STARTED (Startup)");
                 _hoverTimer ??= new System.Threading.Timer(_ => CheckHoverState(hoverAlpha), null, 0, 50);
                 return (true, "PiP Cursor Tracking started: Hover -> Hide & Pass Clicks, Off-Hover -> Show Video.");
             }
@@ -508,6 +638,7 @@ public static class PipProvider
         {
             _pausedUntil = DateTime.UtcNow.AddSeconds(seconds);
             _cachedPiPWindows.Clear();
+            _lastEnumTime = DateTime.MinValue;
 
             try
             {
@@ -542,8 +673,13 @@ public static class PipProvider
             {
                 _hoverTrackingActive = true;
                 _windowStates.Clear();
+                _lockedBounds.Clear();
+                _lastUserInteractionUtc.Clear();
+                _lastLockedBounds = null;
+                _lastLockedAtUtc = DateTime.MinValue;
                 _cachedPiPWindows.Clear();
                 _lastEnumTime = DateTime.MinValue;
+                LogPipEvent("TRACKING_STARTED (Startup)");
                 _hoverTimer ??= new System.Threading.Timer(_ => CheckHoverState(hoverAlpha), null, 0, 50);
             }
         }
@@ -570,6 +706,11 @@ public static class PipProvider
 
             _windowStates.Clear();
             _originallyLayered.Clear();
+            _lockedBounds.Clear();
+            _lastUserInteractionUtc.Clear();
+            _lastLockedBounds = null;
+            _lastLockedAtUtc = DateTime.MinValue;
+            LogPipEvent("TRACKING_STOPPED");
         }
     }
 
@@ -586,30 +727,48 @@ public static class PipProvider
             var activeSet = new HashSet<IntPtr>(windows);
 
             // Restore any previously modified window that is no longer in the active PiP list
-            // (e.g., if Chrome resized it past the 60% threshold or closed it) so it never gets orphaned.
-            if (_originallyLayered.Count > 0)
+            // (e.g., if Chrome closed it) so it never gets orphaned.
+            if (_originallyLayered.Count > 0 || _lockedBounds.Count > 0)
             {
-                var orphaned = new List<IntPtr>();
+                var orphaned = new HashSet<IntPtr>();
                 foreach (var hWnd in _originallyLayered.Keys)
+                {
+                    if (!activeSet.Contains(hWnd))
+                        orphaned.Add(hWnd);
+                }
+                foreach (var hWnd in _lockedBounds.Keys)
                 {
                     if (!activeSet.Contains(hWnd))
                         orphaned.Add(hWnd);
                 }
                 foreach (var hWnd in orphaned)
                 {
+                    LogPipEvent($"ORPHANED hWnd=0x{hWnd.ToInt64():X} isWin={IsWindow(hWnd)} vis={IsWindowVisible(hWnd)}");
                     RestoreWindowToNormal(hWnd);
                     _windowStates.Remove(hWnd);
                     _originallyLayered.Remove(hWnd);
+                    _lockedBounds.Remove(hWnd);
+                    _lastUserInteractionUtc.Remove(hWnd);
                 }
             }
 
             if (windows.Count == 0) return;
 
-            if (IsPaused || IsShellForeground())
+            DateTime nowUtc = DateTime.UtcNow;
+            bool paused = IsPaused;
+            bool shellForeground = IsShellForeground();
+
+            if (paused || shellForeground)
             {
                 foreach (var hWnd in windows)
                 {
                     if (!IsWindow(hWnd)) continue;
+                    if (GetWindowRect(hWnd, out RECT rect))
+                    {
+                        // While paused, allow the user to freely resize/move the PiP window and save the new bounds.
+                        // When only the taskbar/desktop is foreground, still protect against involuntary Chrome growth.
+                        EnforceOrUpdateLockedBounds(hWnd, ref rect, allowUserUpdate: paused, nowUtc);
+                    }
                     if (_windowStates.TryGetValue(hWnd, out var state) && state == PipWindowState.HoverHidden)
                     {
                         RestoreWindowToNormal(hWnd);
@@ -619,14 +778,20 @@ public static class PipProvider
                 return;
             }
 
-            if (!GetCursorPos(out POINT pt)) return;
-
             IntPtr fgWindow = GetForegroundWindow();
             bool leftMouseDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            bool hasCursor = GetCursorPos(out POINT pt);
 
             foreach (var hWnd in windows)
             {
                 if (!IsWindow(hWnd) || !GetWindowRect(hWnd, out RECT rect)) continue;
+
+                // Always enforce locked bounds first — even if GetCursorPos fails (e.g. locked screen / UAC),
+                // Chrome must not be allowed to grow the PiP window on reconnects or resolution changes.
+                bool userActivelyResizing = fgWindow == hWnd && leftMouseDown;
+                EnforceOrUpdateLockedBounds(hWnd, ref rect, allowUserUpdate: userActivelyResizing, nowUtc);
+
+                if (!hasCursor) continue;
 
                 bool isMouseOver = pt.X >= rect.Left && pt.X <= rect.Right &&
                                    pt.Y >= rect.Top && pt.Y <= rect.Bottom;
@@ -656,6 +821,10 @@ public static class PipProvider
                     case PipWindowState.OpaqueNormal:
                         RestoreWindowToNormal(hWnd);
                         _windowStates[hWnd] = PipWindowState.OpaqueNormal;
+                        if (GetWindowRect(hWnd, out RECT postRestoreRect))
+                        {
+                            EnforceOrUpdateLockedBounds(hWnd, ref postRestoreRect, allowUserUpdate: false, nowUtc);
+                        }
                         break;
                 }
             }
